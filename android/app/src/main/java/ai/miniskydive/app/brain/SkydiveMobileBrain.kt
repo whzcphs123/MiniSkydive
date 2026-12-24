@@ -427,6 +427,18 @@ class SkydiveMobileBrain(
             }
 
             // Decide whether we are finished, continuing fast burst, or running slow reflection
+            if (!settings.verifyAfterAction) {
+                if (sawDoneCmd != null || sawEscalate || didUiMutationInTurn) {
+                    val doneMsg = sawDoneCmd?.text?.trim().orEmpty()
+                    if (spokenTextsInTurn.isEmpty() && doneMsg.isNotEmpty() && !didUiMutationInTurn) {
+                        bridge.onAssistantSay(doneMsg)
+                    }
+                    break
+                }
+                // Pure Q&A (`say`) or pure screen drawing turn -> complete!
+                break
+            }
+
             if (sawDoneCmd != null && !didUiMutationInTurn) {
                 // Model observed the current screen and confirmed completion without blind unverified clicks.
                 // Never let an internal `done "..."` log summary overwrite a real `say "..."` reply!

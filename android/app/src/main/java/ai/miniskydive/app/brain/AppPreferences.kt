@@ -23,6 +23,7 @@ data class AgentSettings(
     val voicePresets: List<VoicePreset> = emptyList(),
     val localAsrModel: String = LocalSpeechEngine.DEFAULT_MODEL_ID,
     val localAsrLanguage: String = "auto",
+    val verifyAfterAction: Boolean = false,
 )
 
 class AppPreferences(context: Context) {
@@ -46,6 +47,7 @@ class AppPreferences(context: Context) {
         localAsrModel = prefs.getString("local_asr_model", LocalSpeechEngine.DEFAULT_MODEL_ID)
             ?: LocalSpeechEngine.DEFAULT_MODEL_ID,
         localAsrLanguage = prefs.getString("local_asr_language", "auto") ?: "auto",
+        verifyAfterAction = prefs.getBoolean("verify_after_action", false),
     )
 
     fun save(s: AgentSettings) {
@@ -62,6 +64,7 @@ class AppPreferences(context: Context) {
             .putString(KEY_VOICE_PRESETS, encodePresets(s.voicePresets))
             .putString("local_asr_model", s.localAsrModel.trim().ifEmpty { LocalSpeechEngine.DEFAULT_MODEL_ID })
             .putString("local_asr_language", s.localAsrLanguage.trim().ifEmpty { "auto" })
+            .putBoolean("verify_after_action", s.verifyAfterAction)
             .apply()
     }
 

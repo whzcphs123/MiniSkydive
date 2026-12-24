@@ -309,7 +309,13 @@ class SkydiveMobileBrainTest {
 
         val brain = SkydiveMobileBrain(
             bridge = fakeBridge,
-            settingsProvider = { AgentSettings(llmBaseUrl = "http://127.0.0.1:8000/v1", llmModel = "vlm") },
+            settingsProvider = {
+                AgentSettings(
+                    llmBaseUrl = "http://127.0.0.1:8000/v1",
+                    llmModel = "vlm",
+                    verifyAfterAction = true,
+                )
+            },
             transport = fakeTransport,
             scope = scope,
             ioDispatcher = dispatcher,
@@ -474,7 +480,13 @@ class SkydiveMobileBrainTest {
 
         val brain = SkydiveMobileBrain(
             bridge = fakeBridge,
-            settingsProvider = { AgentSettings(llmBaseUrl = "http://127.0.0.1:8000/v1", llmModel = "vlm") },
+            settingsProvider = {
+                AgentSettings(
+                    llmBaseUrl = "http://127.0.0.1:8000/v1",
+                    llmModel = "vlm",
+                    verifyAfterAction = true,
+                )
+            },
             transport = fakeTransport,
             scope = scope,
             ioDispatcher = dispatcher,
@@ -569,5 +581,69 @@ class SkydiveMobileBrainTest {
         val partialJob = brain.onUserUtterance("1", isPartial = true)
         assertEquals(null, partialJob)
         assertEquals(3, executed.size)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun testSkipPostActionVerificationReturnsDirectlyToListening() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        var screenshotCount = 0
+        var reflectCount = 0
+        val executed = mutableListOf<String>()
+        val states = mutableListOf<BrainState>()
+
+        val fakeBridge = object : ExecutorBridge {
+            override suspend fun captureScreen(): ScreenSnapshot {
+                screenshotCount++
+                return ScreenSnapshot(
+                    jpegBytes = byteArrayOf(1, 2, 3, 4),
+                    width = 576,
+                    height = 1280,
+                    physWidth = 1080,
+                    physHeight = 2400,
+                    seq = screenshotCount,
+                )
+            }
+            override suspend fun executeAction(cmd: ActionCommand, snapshot: ScreenSnapshot?): Boolean {
+                executed.add(cmd.raw)
+                return true
+            }
+            override fun onOverlayCommand(cmd: ActionCommand, snapshot: ScreenSnapshot?) {}
+            override fun onAssistantSay(text: String) {}
+            override fun onStateChanged(state: BrainState, detail: String) {
+                states.add(state)
+            }
+        }
+
+        val fakeTransport = object : LlmTransport {
+            override fun streamFastAction(settings: AgentSettings, messages: JSONArray, onTokenChunk: (String) -> Unit): String {
+                val out = "open_app \"微信\"\ndone \"已打开微信\"\n"
+                onTokenChunk(out)
+                return out
+            }
+            override fun reflectLowThinking(settings: AgentSettings, messages: JSONArray): ReflectionDecision {
+                reflectCount++
+                return ReflectionDecision(taskCompleted = true, shouldContinue = false, nextActionPlan = "画面上是微信")
+            }
+            override fun transcribeWav(settings: AgentSettings, pcm16le: ByteArray, sampleRate: Int): String = ""
+            override fun cancelActiveCall() {}
+        }
+
+        val brain = SkydiveMobileBrain(
+            bridge = fakeBridge,
+            settingsProvider = { AgentSettings(llmBaseUrl = "http://127.0.0.1:8000/v1", llmModel = "vlm") },
+            transport = fakeTransport,
+            scope = scope,
+            ioDispatcher = dispatcher,
+        )
+        brain.setLiveListening(true)
+        brain.onUserUtterance("打开微信")
+        advanceUntilIdle()
+
+        assertEquals(listOf("open_app \"微信\""), executed)
+        assertEquals(1, screenshotCount) // Only the single initial screenshot before executing the action
+        assertEquals(0, reflectCount)    // Zero post-action reflection / screen description calls
+        assertEquals(BrainState.LISTENING, states.last())
     }
 }
