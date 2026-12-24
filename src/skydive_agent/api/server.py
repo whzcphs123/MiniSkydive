@@ -30,6 +30,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from ..actions.android_executor import list_android_devices
 from ..actions.executor import check_platform_permissions, normalize_device_target
 from ..agent.runtime import SkyDiveRuntime
+from ..audio.asr import list_local_asr_models, normalize_local_model_id, resolve_local_asr_dir
 from ..config import AppConfig, sanitize_ascii_field
 from ..context.history_store import HistoryStore
 from ..llm.realtime_bridge import resolve_realtime_provider
@@ -207,6 +208,10 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                     "mode": rt.cfg.asr.mode,
                     "endpoint": rt.cfg.asr.endpoint,
                     "model": rt.cfg.asr.model,
+                    "local_model": normalize_local_model_id(rt.cfg.asr.local_model),
+                    "local_model_dir": rt.cfg.asr.local_model_dir,
+                    "language": rt.cfg.asr.language,
+                    "local_models": list_local_asr_models(rt.cfg.asr.local_model_dir),
                     "has_api_key": bool(rt.cfg.asr.api_key()),
                 },
                 "capture": {
@@ -216,11 +221,24 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             }
         )
 
+    async def get_asr_models(_req: Request) -> JSONResponse:
+        active = normalize_local_model_id(rt.cfg.asr.local_model)
+        return JSONResponse(
+            {
+                "active_mode": rt.cfg.asr.mode,
+                "active_model": active,
+                "active_dir": str(resolve_local_asr_dir(active, rt.cfg.asr.local_model_dir)),
+                "configured_dir": rt.cfg.asr.local_model_dir,
+                "language": rt.cfg.asr.language,
+                "models": list_local_asr_models(rt.cfg.asr.local_model_dir),
+            }
+        )
+
     async def update_config(req: Request) -> JSONResponse:
         body = await req.json()
         llm_in = dict(body.get("llm")) if isinstance(body.get("llm"), dict) else {}
         asr_in = dict(body.get("asr")) if isinstance(body.get("asr"), dict) else {}
-        # Support flat shorthand keys (`url`/`base_url`, `model`, `llm_api_key`/`token`/`api_key`, `asr_url`, `asr_model`, `asr_api_key`/`asr_token`)
+        # Support flat shorthand keys (`url`/`base_url`, `model`, `llm_api_key`/`token`/`api_key`, `asr_url`, `asr_model`, `asr_local_model`, `asr_local_model_dir`, `asr_language`, `asr_api_key`/`asr_token`)
         for src_k, dst_k in (
             ("url", "base_url"),
             ("base_url", "base_url"),
@@ -242,6 +260,9 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             ("asr_url", "endpoint"),
             ("asr_endpoint", "endpoint"),
             ("asr_model", "model"),
+            ("asr_local_model", "local_model"),
+            ("asr_local_model_dir", "local_model_dir"),
+            ("asr_language", "language"),
             ("asr_token", "api_key"),
             ("asr_api_key", "api_key"),
         ):
@@ -262,6 +283,12 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
         if "jpeg_quality" not in cap_in and body.get("jpeg_quality") is not None:
             cap_in["jpeg_quality"] = body.get("jpeg_quality")
 
+        local_asr_changed = False
+        prev_local_sig = (
+            normalize_local_model_id(rt.cfg.asr.local_model),
+            (rt.cfg.asr.local_model_dir or "").strip(),
+            (rt.cfg.asr.language or "").strip(),
+        )
         all_rts = [rt, *sessions._sessions.values(), *(s.runtime for s in sessions._app_sessions.values())]
         for r in all_rts:
             if isinstance(vcur_in, bool):
@@ -296,10 +323,28 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                 r.cfg.asr.endpoint = asr_in["endpoint"].strip()
             if isinstance(asr_in.get("model"), str) and asr_in["model"].strip():
                 r.cfg.asr.model = asr_in["model"].strip()
+            if isinstance(asr_in.get("local_model"), str) and asr_in["local_model"].strip():
+                r.cfg.asr.local_model = normalize_local_model_id(asr_in["local_model"])
+            if isinstance(asr_in.get("local_model_dir"), str):
+                r.cfg.asr.local_model_dir = asr_in["local_model_dir"].strip()
+            if isinstance(asr_in.get("language"), str):
+                r.cfg.asr.language = asr_in["language"].strip()
             if isinstance(asr_in.get("api_key"), str):
                 val = asr_in["api_key"].strip()
                 r.cfg.asr.api_key_value = val
                 r.cfg.asr.api_key_cleared = val == ""
+        new_local_sig = (
+            normalize_local_model_id(rt.cfg.asr.local_model),
+            (rt.cfg.asr.local_model_dir or "").strip(),
+            (rt.cfg.asr.language or "").strip(),
+        )
+        local_asr_changed = new_local_sig != prev_local_sig
+        if local_asr_changed:
+            seen_asr: set[int] = set()
+            for r in all_rts:
+                if id(r.asr) not in seen_asr and hasattr(r.asr, "reset_local"):
+                    seen_asr.add(id(r.asr))
+                    r.asr.reset_local()  # type: ignore[attr-defined]
         for sess in list(sessions._app_sessions.values()):
             await sess.notify_config_updated()
         if rt.cfg.asr.mode.strip().lower() == "local" and hasattr(rt.asr, "prewarm"):
@@ -602,6 +647,7 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             Route("/v1/device/screenshot.jpg", device_screenshot, methods=["GET"]),
             Route("/v1/config", get_config, methods=["GET"]),
             Route("/v1/config", update_config, methods=["POST"]),
+            Route("/v1/asr/models", get_asr_models, methods=["GET"]),
             Route("/v1/sessions", list_sessions, methods=["GET"]),
             Route("/v1/sessions/{session_id}", delete_session, methods=["DELETE"]),
             Route("/v1/context", context_stats, methods=["GET"]),

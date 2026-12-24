@@ -610,13 +610,32 @@ struct FloatingCompanionView: View {
             }
 
             if vm.asrMode == "local" {
-                HStack(spacing: 6) {
-                    Image(systemName: "waveform.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(MSDesign.emerald)
-                    Text("On-device speech recognition")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
+                    GridRow {
+                        Text("Model").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                        Picker("", selection: $vm.asrLocalModel) {
+                            ForEach(vm.availableLocalASRModels) { model in
+                                Text(model.installed ? "\(model.label) ✓" : model.label).tag(model.id)
+                            }
+                            if !vm.availableLocalASRModels.contains(where: { $0.id == vm.asrLocalModel }) {
+                                Text(vm.asrLocalModel).tag(vm.asrLocalModel)
+                            }
+                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+                    }
+                    GridRow {
+                        Text("Model Dir").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                        TextField("Optional custom model folder", text: $vm.asrLocalModelDir)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11.5, design: .monospaced))
+                    }
+                    GridRow {
+                        Text("Language").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                        TextField("Auto (or zh / en / ja)", text: $vm.asrLanguage)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11.5, design: .monospaced))
+                    }
                 }
             } else {
                 Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {

@@ -232,6 +232,22 @@ public struct InkDrawInstruction: Equatable, Sendable {
     }
 }
 
+public struct LocalASRModelInfo: Equatable, Identifiable, Sendable {
+    public let id: String
+    public let label: String
+    public let backend: String
+    public let languages: String
+    public let installed: Bool
+
+    public init(id: String, label: String, backend: String, languages: String, installed: Bool) {
+        self.id = id
+        self.label = label
+        self.backend = backend
+        self.languages = languages
+        self.installed = installed
+    }
+}
+
 public struct BackendRuntimeConfig: Equatable, Sendable {
     public var llmDialect: String
     public var llmBaseURL: String
@@ -241,6 +257,10 @@ public struct BackendRuntimeConfig: Equatable, Sendable {
     public var asrMode: String
     public var asrEndpoint: String
     public var asrModel: String
+    public var asrLocalModel: String
+    public var asrLocalModelDir: String
+    public var asrLanguage: String
+    public var asrLocalModels: [LocalASRModelInfo]
     public var asrHasToken: Bool
     public var captureMaxEdge: Int
     public var captureJpegQuality: Int
@@ -254,6 +274,10 @@ public struct BackendRuntimeConfig: Equatable, Sendable {
         asrMode: String = "local",
         asrEndpoint: String = "https://api.siliconflow.cn/v1/audio/transcriptions",
         asrModel: String = "FunAudioLLM/SenseVoiceSmall",
+        asrLocalModel: String = "sensevoice-int8",
+        asrLocalModelDir: String = "",
+        asrLanguage: String = "",
+        asrLocalModels: [LocalASRModelInfo] = [],
         asrHasToken: Bool = false,
         captureMaxEdge: Int = 1280,
         captureJpegQuality: Int = 58
@@ -266,6 +290,10 @@ public struct BackendRuntimeConfig: Equatable, Sendable {
         self.asrMode = asrMode
         self.asrEndpoint = asrEndpoint
         self.asrModel = asrModel
+        self.asrLocalModel = asrLocalModel
+        self.asrLocalModelDir = asrLocalModelDir
+        self.asrLanguage = asrLanguage
+        self.asrLocalModels = asrLocalModels
         self.asrHasToken = asrHasToken
         self.captureMaxEdge = captureMaxEdge
         self.captureJpegQuality = captureJpegQuality

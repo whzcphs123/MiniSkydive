@@ -3,6 +3,7 @@ package ai.miniskydive.app.ui
 import ai.miniskydive.app.R
 import ai.miniskydive.app.brain.AgentSettings
 import ai.miniskydive.app.brain.AppPreferences
+import ai.miniskydive.app.brain.VoicePreset
 import ai.miniskydive.app.service.FloatingCompanionService
 import ai.miniskydive.app.service.MiniSkydiveAccessibilityService
 import android.Manifest
@@ -20,12 +21,15 @@ import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -48,10 +52,20 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var asrLocalRadio: RadioButton
     private lateinit var asrRemoteRadio: RadioButton
+    private lateinit var localAsrBox: LinearLayout
+    private lateinit var localAsrModelSpinner: Spinner
+    private lateinit var localAsrLangSpinner: Spinner
     private lateinit var remoteAsrBox: LinearLayout
     private lateinit var asrUrlField: EditText
     private lateinit var asrModelField: EditText
     private lateinit var asrKeyField: EditText
+
+    private val voicePresets = mutableListOf<VoicePreset>()
+    private lateinit var presetListContainer: LinearLayout
+    private lateinit var presetTriggerField: EditText
+    private lateinit var presetActionSpinner: Spinner
+    private lateinit var presetCustomActionWrap: LinearLayout
+    private lateinit var presetCustomActionField: EditText
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -191,6 +205,55 @@ class MainActivity : AppCompatActivity() {
         radioGroup.addView(asrRemoteRadio)
         asrCard.addView(radioGroup)
 
+        localAsrBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.VISIBLE
+            setPadding(0, dp(6), 0, dp(2))
+        }
+        localAsrBox.addView(TextView(this).apply {
+            text = "已内置：sherpa-onnx 2.0.4 ARM64 + Silero VAD + SenseVoice-Small int8（228MB 离线免下载，自动标点与数字转换）"
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(0, 0, 0, dp(8))
+        })
+        localAsrModelSpinner = Spinner(this).apply {
+            background = cardDrawable("#0F172A", "#334155", 10f)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                AppPreferences.LOCAL_ASR_MODELS.map { it.second },
+            )
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    (view as? TextView)?.apply {
+                        setTextColor(Color.WHITE)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    }
+                }
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
+            }
+        }
+        localAsrBox.addView(labeledWidgetRow("本地语音模型", localAsrModelSpinner))
+
+        val langLabels = listOf("自动检测（推荐）", "普通话 (zh)", "粤语 (yue)", "英文 (en)")
+        localAsrLangSpinner = Spinner(this).apply {
+            background = cardDrawable("#0F172A", "#334155", 10f)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, langLabels)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    (view as? TextView)?.apply {
+                        setTextColor(Color.WHITE)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    }
+                }
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
+            }
+        }
+        localAsrBox.addView(labeledWidgetRow("识别语言（SenseVoice）", localAsrLangSpinner))
+        asrCard.addView(localAsrBox)
+
         remoteAsrBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -205,11 +268,82 @@ class MainActivity : AppCompatActivity() {
         asrCard.addView(remoteAsrBox)
 
         radioGroup.setOnCheckedChangeListener { _, checkedId ->
-            remoteAsrBox.visibility = if (checkedId == asrRemoteRadio.id) View.VISIBLE else View.GONE
+            val isRemote = checkedId == asrRemoteRadio.id
+            remoteAsrBox.visibility = if (isRemote) View.VISIBLE else View.GONE
+            localAsrBox.visibility = if (isRemote) View.GONE else View.VISIBLE
         }
         root.addView(asrCard, cardParams())
 
-        // 4. Launch / Stop Buttons
+        // 4. Voice Presets Card
+        val presetCard = sectionCard("语音预设指令")
+        presetCard.addView(TextView(this).apply {
+            text = "说出触发词即可本地立即执行（不调用大模型，例如：说「1」触发向上滑，自动兼容「一」）"
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(0, 0, 0, dp(10))
+        })
+
+        presetListContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        presetCard.addView(presetListContainer)
+
+        val addRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        presetTriggerField = inputBox("触发词，如 1", allowUnicode = true)
+        addRow.addView(presetTriggerField, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            rightMargin = dp(8)
+        })
+
+        val actionOptions = AppPreferences.BUILTIN_PRESET_ACTIONS.map { it.second } + "自定义指令"
+        presetActionSpinner = Spinner(this).apply {
+            background = cardDrawable("#0F172A", "#334155", 10f)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, actionOptions)
+        }
+        addRow.addView(presetActionSpinner, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        presetCard.addView(addRow)
+
+        presetCustomActionWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        presetCustomActionField = inputBox("如 open_app \"微信\" 或自然语言指令", allowUnicode = true)
+        presetCustomActionWrap.addView(labeledInputRow("自定义指令 / 动作 DSL", presetCustomActionField))
+        presetCard.addView(presetCustomActionWrap)
+
+        presetActionSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                (view as? TextView)?.apply {
+                    setTextColor(Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                }
+                val isCustom = position >= AppPreferences.BUILTIN_PRESET_ACTIONS.size
+                presetCustomActionWrap.visibility = if (isCustom) View.VISIBLE else View.GONE
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        val addPresetBtn = TextView(this).apply {
+            text = "＋ 添加预设"
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            paint.isFakeBoldText = true
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = cardDrawable("#312E81", "#6366F1", 10f)
+            setOnClickListener { addPresetFromInputs() }
+        }
+        presetCard.addView(addPresetBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(4)
+        })
+        root.addView(presetCard, cardParams())
+
+        // 5. Launch / Stop Buttons
         val launchBtn = primaryButton("保存并启动", "#4F46E5", "#06B6D4") {
             saveAndLaunchCompanion()
         }
@@ -237,9 +371,92 @@ class MainActivity : AppCompatActivity() {
         if (s.asrMode == "remote") {
             asrRemoteRadio.isChecked = true
             remoteAsrBox.visibility = View.VISIBLE
+            localAsrBox.visibility = View.GONE
         } else {
             asrLocalRadio.isChecked = true
             remoteAsrBox.visibility = View.GONE
+            localAsrBox.visibility = View.VISIBLE
+        }
+        val modelIdx = AppPreferences.LOCAL_ASR_MODELS.indexOfFirst { it.first == s.localAsrModel }
+        localAsrModelSpinner.setSelection(if (modelIdx >= 0) modelIdx else 0)
+        val langIdx = LOCAL_LANG_CODES.indexOf(s.localAsrLanguage.lowercase())
+        localAsrLangSpinner.setSelection(if (langIdx >= 0) langIdx else 0)
+        voicePresets.clear()
+        voicePresets.addAll(s.voicePresets)
+        renderPresetList()
+    }
+
+    private fun addPresetFromInputs() {
+        val trigger = presetTriggerField.text?.toString()?.trim().orEmpty()
+        if (trigger.isEmpty()) {
+            Toast.makeText(this, "请输入触发词（如 1）", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val sel = presetActionSpinner.selectedItemPosition
+        val action = if (sel in AppPreferences.BUILTIN_PRESET_ACTIONS.indices) {
+            AppPreferences.BUILTIN_PRESET_ACTIONS[sel].first
+        } else {
+            presetCustomActionField.text?.toString()?.trim().orEmpty()
+        }
+        if (action.isEmpty()) {
+            Toast.makeText(this, "请输入自定义指令内容", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val existingIdx = voicePresets.indexOfFirst { it.trigger.equals(trigger, ignoreCase = true) }
+        val entry = VoicePreset(trigger = trigger, action = action)
+        if (existingIdx >= 0) {
+            voicePresets[existingIdx] = entry
+        } else {
+            voicePresets.add(entry)
+        }
+        prefs.savePresets(voicePresets)
+        presetTriggerField.setText("")
+        presetCustomActionField.setText("")
+        renderPresetList()
+        Toast.makeText(this, "已保存预设：「$trigger」→ ${AppPreferences.presetActionLabel(action)}", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun renderPresetList() {
+        presetListContainer.removeAllViews()
+        if (voicePresets.isEmpty()) {
+            presetListContainer.addView(TextView(this).apply {
+                text = "暂无预设，在下方添加后立即生效"
+                setTextColor(Color.parseColor("#64748B"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(0, dp(2), 0, dp(8))
+            })
+            return
+        }
+        voicePresets.forEachIndexed { idx, preset ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(7), dp(10), dp(7))
+                background = cardDrawable("#0F172A", "#26324D", 10f)
+            }
+            val label = TextView(this).apply {
+                text = "「${preset.trigger}」 → ${AppPreferences.presetActionLabel(preset.action)}"
+                setTextColor(Color.parseColor("#E2E8F0"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            }
+            row.addView(label, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            val delBtn = TextView(this).apply {
+                text = "删除"
+                setTextColor(Color.parseColor("#FB7185"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(dp(8), dp(4), dp(4), dp(4))
+                setOnClickListener {
+                    if (idx in voicePresets.indices) {
+                        voicePresets.removeAt(idx)
+                        prefs.savePresets(voicePresets)
+                        renderPresetList()
+                    }
+                }
+            }
+            row.addView(delBtn)
+            presetListContainer.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(6)
+            })
         }
     }
 
@@ -251,6 +468,12 @@ class MainActivity : AppCompatActivity() {
         asrEndpoint = AppPreferences.sanitizeAsciiField(asrUrlField.text?.toString().orEmpty()),
         asrModel = AppPreferences.sanitizeAsciiField(asrModelField.text?.toString().orEmpty()),
         asrApiKey = AppPreferences.sanitizeAsciiField(asrKeyField.text?.toString().orEmpty()),
+        voicePresets = voicePresets.toList(),
+        localAsrModel = AppPreferences.LOCAL_ASR_MODELS
+            .getOrNull(localAsrModelSpinner.selectedItemPosition)?.first
+            ?: AppPreferences.LOCAL_ASR_MODELS.first().first,
+        localAsrLanguage = LOCAL_LANG_CODES
+            .getOrNull(localAsrLangSpinner.selectedItemPosition) ?: "auto",
     )
 
     private fun saveAndLaunchCompanion() {
@@ -368,7 +591,10 @@ class MainActivity : AppCompatActivity() {
         return row
     }
 
-    private fun labeledInputRow(label: String, field: EditText): View {
+    private fun labeledInputRow(label: String, field: EditText): View =
+        labeledWidgetRow(label, field)
+
+    private fun labeledWidgetRow(label: String, widget: View): View {
         val wrap = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(4), 0, dp(8))
@@ -379,11 +605,11 @@ class MainActivity : AppCompatActivity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setPadding(0, 0, 0, dp(4))
         })
-        wrap.addView(field, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        wrap.addView(widget, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         return wrap
     }
 
-    private fun inputBox(hintText: String, secret: Boolean = false): EditText =
+    private fun inputBox(hintText: String, secret: Boolean = false, allowUnicode: Boolean = false): EditText =
         EditText(this).apply {
             hint = hintText
             setHintTextColor(Color.parseColor("#64748B"))
@@ -392,10 +618,10 @@ class MainActivity : AppCompatActivity() {
             setSingleLine(true)
             setPadding(dp(12), dp(9), dp(12), dp(9))
             background = cardDrawable("#0F172A", "#334155", 10f)
-            inputType = if (secret) {
-                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            } else {
-                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            inputType = when {
+                secret -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                allowUnicode -> InputType.TYPE_CLASS_TEXT
+                else -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             }
         }
 
@@ -447,4 +673,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun dp(v: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+
+    companion object {
+        private val LOCAL_LANG_CODES = listOf("auto", "zh", "yue", "en")
+    }
 }

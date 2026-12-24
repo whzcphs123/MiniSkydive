@@ -65,6 +65,42 @@ object ActionParser {
         return null
     }
 
+    private val PRESET_STRIP_RE = Regex("[\\s。，！？,.!?…~～、\"'“”‘’()（）\\[\\]【】]+")
+    private val CN_SINGLE_DIGITS = mapOf(
+        "零" to "0", "一" to "1", "二" to "2", "两" to "2", "三" to "3",
+        "四" to "4", "五" to "5", "六" to "6", "七" to "7", "八" to "8", "九" to "9",
+    )
+
+    fun normalizePresetTrigger(raw: String): String {
+        val stripped = PRESET_STRIP_RE.replace(raw.trim().lowercase(), "")
+        return CN_SINGLE_DIGITS[stripped] ?: stripped
+    }
+
+    fun matchVoicePreset(utterance: String, presets: List<VoicePreset>): VoicePreset? {
+        if (presets.isEmpty()) return null
+        val norm = normalizePresetTrigger(utterance)
+        if (norm.isEmpty()) return null
+        return presets.firstOrNull { p ->
+            val pNorm = normalizePresetTrigger(p.trigger)
+            pNorm.isNotEmpty() && pNorm == norm
+        }
+    }
+
+    fun resolvePresetCommand(action: String): ActionCommand? {
+        val a = action.trim()
+        if (a.isEmpty()) return null
+        return when (a.lowercase()) {
+            "swipe_up", "向上滑", "上滑" -> ActionCommand(verb = "swipe_dir", raw = "swipe_dir up", text = "up")
+            "swipe_down", "向下滑", "下滑" -> ActionCommand(verb = "swipe_dir", raw = "swipe_dir down", text = "down")
+            "swipe_left", "向左滑", "左滑" -> ActionCommand(verb = "swipe_dir", raw = "swipe_dir left", text = "left")
+            "swipe_right", "向右滑", "右滑" -> ActionCommand(verb = "swipe_dir", raw = "swipe_dir right", text = "right")
+            "back", "返回" -> ActionCommand(verb = "press", raw = "press back", keys = listOf("back"))
+            "home", "回到桌面", "回桌面" -> ActionCommand(verb = "press", raw = "press home", keys = listOf("home"))
+            "recents", "最近任务" -> ActionCommand(verb = "press", raw = "press recents", keys = listOf("recents"))
+            else -> parseLine(a)
+        }
+    }
+
     fun tokenize(line: String): List<String> {
         val out = mutableListOf<String>()
         val sb = StringBuilder()

@@ -92,6 +92,18 @@ struct SettingsWindowView: View {
                 .pickerStyle(.segmented)
 
                 if vm.asrMode == "local" {
+                    Picker("Local Model", selection: $vm.asrLocalModel) {
+                        ForEach(vm.availableLocalASRModels) { model in
+                            Text(model.installed ? "\(model.label) (cached)" : model.label).tag(model.id)
+                        }
+                        if !vm.availableLocalASRModels.contains(where: { $0.id == vm.asrLocalModel }) {
+                            Text(vm.asrLocalModel).tag(vm.asrLocalModel)
+                        }
+                    }
+                    TextField("Model Directory (optional)", text: $vm.asrLocalModelDir, prompt: Text("/path/to/local/model"))
+                        .font(.system(.body, design: .monospaced))
+                    TextField("Language (optional, e.g. zh / en)", text: $vm.asrLanguage)
+                        .font(.system(.body, design: .monospaced))
                     Text("On-device speech recognition — works offline with no API key required.")
                         .font(.callout)
                         .foregroundStyle(.secondary)

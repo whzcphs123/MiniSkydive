@@ -782,8 +782,25 @@ class MiniSkydiveLinuxClient:
         tk.Label(win, text="Speech Recognition (ASR)", fg="#94A3B8", bg="#111622", font=("Sans", 9, "bold"), anchor="w").pack(fill="x", padx=sp(18), pady=(sp(10), sp(2)))
         asr_row = tk.Frame(win, bg="#111622")
         asr_row.pack(fill="x", padx=sp(18))
-        tk.Radiobutton(asr_row, text="Local SenseVoice", variable=asr_mode_var, value="local", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
+        tk.Radiobutton(asr_row, text="Local Voice Model", variable=asr_mode_var, value="local", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
         tk.Radiobutton(asr_row, text="Remote ASR API", variable=asr_mode_var, value="http", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=12)
+        local_models_raw = asr_sec.get("local_models") if isinstance(asr_sec.get("local_models"), list) else []
+        local_model_ids = [str(m.get("id")) for m in local_models_raw if isinstance(m, dict) and m.get("id")] or [
+            "sensevoice-int8",
+            "paraformer-zh",
+            "whisper-tiny",
+            "whisper-base",
+            "whisper-small",
+        ]
+        cur_local_model = str(asr_sec.get("local_model") or "sensevoice-int8")
+        if cur_local_model not in local_model_ids:
+            local_model_ids.append(cur_local_model)
+        local_model_e = add_field(
+            f"Local Voice Model ({', '.join(local_model_ids)})",
+            cur_local_model,
+        )
+        local_model_dir_e = add_field("Local Model Dir (optional)", str(asr_sec.get("local_model_dir") or ""))
+        asr_lang_e = add_field("ASR Language (optional, e.g. zh / en)", str(asr_sec.get("language") or ""))
         asr_key_e = add_field("Remote ASR API Key (optional)", "", secret=True)
 
         tgt_var = tk.StringVar(value="android" if dev_data.get("configured_target") == "android" else "linux")
@@ -845,12 +862,20 @@ class MiniSkydiveLinuxClient:
             except ValueError:
                 status_notice_lbl.configure(text="⚠ Capture values must be integers: max edge 640-3840, JPEG quality 30-95.")
                 return
+            clean_local_model = str(local_model_e.get()).strip() or "sensevoice-int8"
+            clean_local_model_dir = str(local_model_dir_e.get()).strip()
+            clean_asr_lang = str(asr_lang_e.get()).strip()
             payload: dict[str, Any] = {
                 "dialect": dialect_var.get(),
                 "url": clean_url,
                 "model": clean_model,
                 "virtual_cursor": self.virtual_cursor_enabled,
-                "asr": {"mode": asr_mode_var.get()},
+                "asr": {
+                    "mode": asr_mode_var.get(),
+                    "local_model": clean_local_model,
+                    "local_model_dir": clean_local_model_dir,
+                    "language": clean_asr_lang,
+                },
             }
             if clean_key:
                 payload["token"] = clean_key
@@ -863,6 +888,9 @@ class MiniSkydiveLinuxClient:
                 "url": clean_url,
                 "model": clean_model,
                 "asr_mode": asr_mode_var.get(),
+                "asr_local_model": clean_local_model,
+                "asr_local_model_dir": clean_local_model_dir,
+                "asr_language": clean_asr_lang,
                 "device_target": tgt_var.get(),
                 "virtual_cursor": self.virtual_cursor_enabled,
             }

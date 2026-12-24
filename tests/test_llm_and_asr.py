@@ -301,6 +301,163 @@ def test_app_bundle_config_redirects_runs_dir_outside_readonly_bundle(tmp_path: 
     assert Path(cfg.context.runs_dir).as_posix().endswith("/runs")
 
 
+def test_local_asr_model_dir_defaults_and_presets(tmp_path: Path) -> None:
+    from skydive_agent.audio.asr import (
+        _detect_sherpa_files,
+        default_local_asr_dir,
+        list_local_asr_models,
+        normalize_local_model_id,
+    )
+
+    assert normalize_local_model_id("") == "sensevoice-int8"
+    assert normalize_local_model_id("SenseVoice") == "sensevoice-int8"
+    assert normalize_local_model_id("paraformer") == "paraformer-zh"
+    assert default_local_asr_dir("sensevoice-int8").name == "sensevoice"
+    assert default_local_asr_dir("whisper-base").name == "whisper-base"
+    assert default_local_asr_dir("paraformer-zh").name == "paraformer-zh"
+
+    # Custom Whisper directory detection
+    wdir = tmp_path / "my-whisper"
+    wdir.mkdir()
+    (wdir / "tiny-encoder.int8.onnx").write_bytes(b"enc")
+    (wdir / "tiny-decoder.int8.onnx").write_bytes(b"dec")
+    (wdir / "tiny-tokens.txt").write_text("a 0\n", encoding="utf-8")
+    detected_w = _detect_sherpa_files(wdir, "custom")
+    assert detected_w is not None and detected_w["backend"] == "whisper"
+
+    # Custom Paraformer directory detection
+    pdir = tmp_path / "my-paraformer-model"
+    pdir.mkdir()
+    (pdir / "model.int8.onnx").write_bytes(b"mdl")
+    (pdir / "tokens.txt").write_text("a 0\n", encoding="utf-8")
+    detected_p = _detect_sherpa_files(pdir, "custom")
+    assert detected_p is not None and detected_p["backend"] == "paraformer"
+
+    models = list_local_asr_models(str(wdir))
+    ids = [m["id"] for m in models]
+    assert "sensevoice-int8" in ids and "whisper-base" in ids and "paraformer-zh" in ids and "custom" in ids
+    custom_entry = next(m for m in models if m["id"] == "custom")
+    assert custom_entry["installed"] is True and custom_entry["backend"] == "whisper"
+
+
+def test_dynamic_asr_reloads_when_local_model_changes() -> None:
+    created: list[tuple[str, str, str]] = []
+
+    class _FakeLocal:
+        def __init__(self, cfg: ASRConfig) -> None:
+            self.config_signature = (cfg.local_model, cfg.local_model_dir, cfg.language)
+            self.name = f"local:{cfg.local_model}"
+            created.append(self.config_signature)
+
+        async def transcribe(self, pcm: bytes, rate: int) -> ASREvent:
+            return ASREvent(text=f"from:{self.name}", is_final=True, elapsed_ms=1.0)
+
+        async def aclose(self) -> None:
+            return None
+
+    cfg = ASRConfig(mode="local", local_model="sensevoice-int8")
+    dyn = DynamicASR(cfg, local_factory=_FakeLocal)
+
+    async def _run() -> None:
+        ev1 = await dyn.transcribe(b"\x00\x00" * 320, 16000)
+        assert ev1.text == "from:local:sensevoice-int8"
+        assert dyn.name == "local:sensevoice-int8"
+
+        # Same config reuses cached local instance
+        ev2 = await dyn.transcribe(b"\x00\x00" * 320, 16000)
+        assert ev2.text == "from:local:sensevoice-int8"
+        assert len(created) == 1
+
+        # Changing local_model hot-swaps automatically
+        cfg.local_model = "whisper-base"
+        ev3 = await dyn.transcribe(b"\x00\x00" * 320, 16000)
+        assert ev3.text == "from:local:whisper-base"
+        assert dyn.name == "local:whisper-base"
+        assert len(created) == 2
+
+        # Changing language or local_model_dir also triggers reload
+        cfg.language = "en"
+        ev4 = await dyn.transcribe(b"\x00\x00" * 320, 16000)
+        assert ev4.text == "from:local:whisper-base"
+        assert len(created) == 3
+
+    asyncio.run(_run())
+
+
+def test_load_config_reads_local_asr_env_overrides(monkeypatch) -> None:
+    from skydive_agent.config import load_config
+
+    monkeypatch.setenv("SKYDIVE_LOCAL_ASR_MODEL", "whisper-small")
+    monkeypatch.setenv("SKYDIVE_LOCAL_ASR_DIR", "/tmp/custom-asr")
+    monkeypatch.setenv("SKYDIVE_ASR_LANGUAGE", "zh")
+    cfg = load_config()
+    assert cfg.asr.local_model == "whisper-small"
+    assert cfg.asr.local_model_dir == "/tmp/custom-asr"
+    assert cfg.asr.language == "zh"
+
+
+def test_api_config_and_asr_models_switch_local_voice_model(tmp_path: Path) -> None:
+    from starlette.testclient import TestClient
+
+    from skydive_agent.agent.runtime import SkyDiveRuntime
+    from skydive_agent.api.server import create_app
+    from skydive_agent.config import AppConfig
+
+    cfg = AppConfig()
+    cfg.context.runs_dir = str(tmp_path / "runs")
+    cfg.agent.dry_run = True
+    cfg.agent.auto_capture_screen = False
+    cfg.vad.backend = "energy"
+    cfg.asr.mode = "local"
+    cfg.asr.local_model = "sensevoice-int8"
+
+    resets = {"count": 0}
+
+    class _TrackingDynamicASR(DynamicASR):
+        def reset_local(self) -> None:
+            resets["count"] += 1
+            super().reset_local()
+
+        async def prewarm(self) -> None:
+            return None
+
+    rt = SkyDiveRuntime(cfg, asr=_TrackingDynamicASR(cfg.asr))
+    app = create_app(cfg, runtime=rt)
+
+    with TestClient(app) as client:
+        r_models = client.get("/v1/asr/models")
+        assert r_models.status_code == 200
+        body_m = r_models.json()
+        assert body_m["active_model"] == "sensevoice-int8"
+        assert any(m["id"] == "whisper-base" for m in body_m["models"])
+
+        r_upd = client.post(
+            "/v1/config",
+            json={
+                "asr": {
+                    "mode": "local",
+                    "local_model": "paraformer-zh",
+                    "local_model_dir": str(tmp_path),
+                    "language": "zh",
+                }
+            },
+        )
+        assert r_upd.status_code == 200
+        body_c = r_upd.json()
+        assert body_c["asr"]["local_model"] == "paraformer-zh"
+        assert body_c["asr"]["local_model_dir"] == str(tmp_path)
+        assert body_c["asr"]["language"] == "zh"
+        assert resets["count"] == 1
+
+        # Flat shorthand keys also work
+        r_flat = client.post("/v1/config", json={"asr_local_model": "whisper-tiny", "asr_language": "en"})
+        assert r_flat.status_code == 200
+        assert r_flat.json()["asr"]["local_model"] == "whisper-tiny"
+        assert r_flat.json()["asr"]["language"] == "en"
+        assert resets["count"] == 2
+        assert rt.asr.name == "local:whisper-tiny"
+
+
 # === test_streaming_partial_asr.py ===
 """Tests for streaming partial VAD/ASR and speculative fast-model early execution."""
 import asyncio

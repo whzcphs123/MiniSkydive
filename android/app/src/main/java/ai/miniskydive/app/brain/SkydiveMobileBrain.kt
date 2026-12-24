@@ -137,6 +137,19 @@ class SkydiveMobileBrain(
             return launchGoal(text)
         }
 
+        // 3. User-configured instant voice presets (e.g. "1" -> swipe_up, "返回" -> back, or custom DSL/goal)
+        ActionParser.matchVoicePreset(text, settings.voicePresets)?.let { preset ->
+            earlyLaunchedIntent = null
+            if (isRunning()) {
+                interrupt(reason = "voice_preset", silent = true)
+            }
+            val directCmd = ActionParser.resolvePresetCommand(preset.action)
+            if (directCmd != null) {
+                return launchPresetCommand(preset, directCmd)
+            }
+            return launchGoal(preset.action)
+        }
+
         // Final utterance arrived: if an identical early partial task is already running, let it continue!
         val earlyNorm = earlyLaunchedIntent
         if (earlyNorm != null && isRunning() && isSameEarlyIntent(earlyNorm, normalizeIntent(text))) {
@@ -149,6 +162,32 @@ class SkydiveMobileBrain(
             interrupt(reason = "user_new_instruction", silent = true)
         }
         return launchGoal(text)
+    }
+
+    private fun launchPresetCommand(preset: VoicePreset, cmd: ActionCommand): Job {
+        val myGen = runGeneration.incrementAndGet()
+        val label = AppPreferences.presetActionLabel(preset.action)
+        val job = scope.launch {
+            try {
+                bridge.onStateChanged(BrainState.WORKING, "预设: ${preset.trigger} → $label")
+                val ok = if (cmd.isOverlay) {
+                    bridge.onOverlayCommand(cmd, null)
+                    true
+                } else {
+                    bridge.executeAction(cmd, null)
+                }
+                if (runGeneration.get() != myGen || isShutdown.get()) return@launch
+                bridge.onAssistantSay(if (ok) "已执行：$label" else "执行失败：$label（请确认无障碍服务已开启）")
+                bridge.onStateChanged(
+                    if (liveListening.get()) BrainState.LISTENING else BrainState.IDLE,
+                    if (liveListening.get()) "正在聆听指令…" else "就绪"
+                )
+            } catch (_: CancellationException) {
+                // Interrupted cleanly
+            }
+        }
+        activeJob = job
+        return job
     }
 
     private fun launchGoal(goal: String): Job {

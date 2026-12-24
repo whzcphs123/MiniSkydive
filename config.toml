@@ -50,9 +50,13 @@ partial_min_ms = 300
 partial_interval_ms = 250
 
 [asr]
-# Built-in on-device SenseVoice-Small int8 (`local`, ~20ms streaming, zero API key needed)
+# On-device local voice model (`local`, zero API key needed).
+# Presets: sensevoice-int8 (default) | paraformer-zh | whisper-tiny | whisper-base | whisper-small
+# Also supports `faster-whisper:<model>`, `funasr:<model>`, or a custom local folder via `local_model_dir`.
 # Switch to `http` (or toggle in App UI) anytime to use a remote OpenAI-compatible ASR API with its own key.
 mode = "local"  # local | http | ws | auto | mock
+local_model = "sensevoice-int8"
+local_model_dir = ""
 endpoint = "https://api.siliconflow.cn/v1/audio/transcriptions"
 model = "FunAudioLLM/SenseVoiceSmall"
 api_key_env = "SKYDIVE_ASR_TOKEN"

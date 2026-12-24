@@ -39,7 +39,7 @@ class VoiceInputController(
     private val appContext = context.applicationContext
     private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private val localSpeech = LocalSpeechEngine(appContext.assets)
+    private val localSpeech = LocalSpeechEngine(appContext.assets, java.io.File(appContext.filesDir, "models"))
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val listeningEnabled = AtomicBoolean(false)
     private var sessionJob: Job? = null
@@ -50,7 +50,8 @@ class VoiceInputController(
     fun prewarmAsync() {
         scope.launch {
             try {
-                localSpeech.ensureInitialized()
+                val cfg = settingsProvider()
+                localSpeech.ensureInitialized(cfg.localAsrModel, cfg.localAsrLanguage)
             } catch (e: Throwable) {
                 onStatusError("离线语音模型加载失败: ${e.message ?: "unknown"}")
             }
@@ -67,7 +68,8 @@ class VoiceInputController(
         val sessionScope = CoroutineScope(activeSession + Dispatchers.IO)
         captureJob = sessionScope.launch {
             try {
-                localSpeech.ensureInitialized()
+                val cfg = settingsProvider()
+                localSpeech.ensureInitialized(cfg.localAsrModel, cfg.localAsrLanguage)
                 localSpeech.resetVad()
             } catch (e: Throwable) {
                 onStatusError("离线语音引擎初始化异常: ${e.message ?: "unknown"}")
@@ -252,6 +254,7 @@ class VoiceInputController(
                     val pcm = floatsToPcm16Le(samples)
                     transport.transcribeWav(cfg, pcm, sampleRate)
                 } else {
+                    localSpeech.ensureInitialized(cfg.localAsrModel, cfg.localAsrLanguage)
                     localSpeech.decodeFloatSamples(samples, sampleRate)
                 }
                 if (!listeningEnabled.get() || !isActive) return@launch

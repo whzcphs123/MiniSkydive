@@ -1,20 +1,31 @@
 package ai.miniskydive.app.brain
 
 import android.content.res.AssetManager
+import com.k2fsa.sherpa.onnx.OfflineFireRedAsrCtcModelConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineParaformerModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
+import java.io.File
 
 /**
  * Bundled zero-download offline speech detector & recognizer backed by pre-packaged APK assets:
- * - `models/silero_vad.onnx`
- * - `models/sensevoice/model.int8.onnx` + `models/sensevoice/tokens.txt`
+ * - `models/silero_vad.onnx` (Silero VAD, ~629 KB)
+ * - `models/sensevoice/model.int8.onnx` + `models/sensevoice/tokens.txt` (SenseVoice-Small int8, ~228 MB)
+ *
+ * Also supports optional user-supplied higher-accuracy Chinese models placed under
+ * `<externalModelsDir>/<modelId>/` (`model.int8.onnx` + `tokens.txt`):
+ * - `firered-asr2-ctc` (FireRedASR2-CTC int8, Mandarin + English + 20+ Chinese dialects)
+ * - `paraformer-zh` (Paraformer-zh int8 / Paraformer-zh-small int8)
  */
-class LocalSpeechEngine(private val assets: AssetManager) {
+class LocalSpeechEngine(
+    private val assets: AssetManager,
+    private val externalModelsDir: File? = null,
+) {
 
     @Volatile
     private var vadInstance: Vad? = null
@@ -22,12 +33,25 @@ class LocalSpeechEngine(private val assets: AssetManager) {
     @Volatile
     private var recognizerInstance: OfflineRecognizer? = null
 
+    @Volatile
+    private var loadedSignature: Pair<String, String>? = null
+
+    @Volatile
+    var activeModelId: String = DEFAULT_MODEL_ID
+        private set
+
     private val initLock = Any()
     private val vadLock = Any()
     private val asrLock = Any()
 
-    fun ensureInitialized() {
-        if (vadInstance != null && recognizerInstance != null) return
+    fun ensureInitialized(
+        modelId: String = DEFAULT_MODEL_ID,
+        language: String = "",
+    ) {
+        val normModel = modelId.trim().lowercase().ifEmpty { DEFAULT_MODEL_ID }
+        val normLang = normalizeLanguage(language)
+        val targetSig = normModel to normLang
+        if (vadInstance != null && recognizerInstance != null && loadedSignature == targetSig) return
         synchronized(initLock) {
             if (vadInstance == null) {
                 val silero = SileroVadModelConfig().apply {
@@ -49,27 +73,76 @@ class LocalSpeechEngine(private val assets: AssetManager) {
                     vadInstance = Vad(assets, vadCfg)
                 }
             }
-            if (recognizerInstance == null) {
-                val sv = OfflineSenseVoiceModelConfig().apply {
-                    model = "models/sensevoice/model.int8.onnx"
-                    language = ""
-                    useInverseTextNormalization = true
+            if (recognizerInstance == null || loadedSignature != targetSig) {
+                val (newRec, actualModelId) = buildRecognizer(normModel, normLang)
+                synchronized(asrLock) {
+                    try {
+                        recognizerInstance?.release()
+                    } catch (_: Exception) {
+                    }
+                    recognizerInstance = newRec
+                    loadedSignature = targetSig
+                    activeModelId = actualModelId
                 }
-                val modelCfg = OfflineModelConfig().apply {
-                    senseVoice = sv
-                    tokens = "models/sensevoice/tokens.txt"
+            }
+        }
+    }
+
+    private fun buildRecognizer(modelId: String, language: String): Pair<OfflineRecognizer, String> {
+        val extDir = externalModelsDir?.let { File(it, modelId) }
+        val extModel = extDir?.let { File(it, "model.int8.onnx") }
+        val extTokens = extDir?.let { File(it, "tokens.txt") }
+        val hasExternal = extModel?.isFile == true && extTokens?.isFile == true
+
+        if (hasExternal && modelId == MODEL_FIRERED_CTC) {
+            val recCfg = OfflineRecognizerConfig().apply {
+                modelConfig = OfflineModelConfig().apply {
+                    fireRedAsrCtc = OfflineFireRedAsrCtcModelConfig().apply {
+                        model = extModel!!.absolutePath
+                    }
+                    tokens = extTokens!!.absolutePath
                     numThreads = 3
                     provider = "cpu"
                     debug = false
                 }
-                val recCfg = OfflineRecognizerConfig().apply {
-                    modelConfig = modelCfg
-                }
-                synchronized(asrLock) {
-                    recognizerInstance = OfflineRecognizer(assets, recCfg)
+            }
+            return OfflineRecognizer(null, recCfg) to MODEL_FIRERED_CTC
+        }
+
+        if (hasExternal && modelId == MODEL_PARAFORMER_ZH) {
+            val recCfg = OfflineRecognizerConfig().apply {
+                modelConfig = OfflineModelConfig().apply {
+                    paraformer = OfflineParaformerModelConfig().apply {
+                        model = extModel!!.absolutePath
+                    }
+                    tokens = extTokens!!.absolutePath
+                    numThreads = 3
+                    provider = "cpu"
+                    debug = false
                 }
             }
+            return OfflineRecognizer(null, recCfg) to MODEL_PARAFORMER_ZH
         }
+
+        // Default / fallback: bundled offline SenseVoice-Small int8 from APK assets
+        val useExternalSenseVoice = hasExternal && modelId == DEFAULT_MODEL_ID
+        val svModelPath = if (useExternalSenseVoice) extModel!!.absolutePath else "models/sensevoice/model.int8.onnx"
+        val svTokensPath = if (useExternalSenseVoice) extTokens!!.absolutePath else "models/sensevoice/tokens.txt"
+        val recCfg = OfflineRecognizerConfig().apply {
+            modelConfig = OfflineModelConfig().apply {
+                senseVoice = OfflineSenseVoiceModelConfig().apply {
+                    model = svModelPath
+                    this.language = language
+                    useInverseTextNormalization = true
+                }
+                tokens = svTokensPath
+                numThreads = 3
+                provider = "cpu"
+                debug = false
+            }
+        }
+        val mgr = if (useExternalSenseVoice) null else assets
+        return OfflineRecognizer(mgr, recCfg) to DEFAULT_MODEL_ID
     }
 
     fun resetVad() {
@@ -132,6 +205,18 @@ class LocalSpeechEngine(private val assets: AssetManager) {
             } catch (_: Exception) {
             }
             recognizerInstance = null
+            loadedSignature = null
+        }
+    }
+
+    companion object {
+        const val DEFAULT_MODEL_ID = "sensevoice-int8"
+        const val MODEL_FIRERED_CTC = "firered-asr2-ctc"
+        const val MODEL_PARAFORMER_ZH = "paraformer-zh"
+
+        fun normalizeLanguage(raw: String): String {
+            val v = raw.trim().lowercase()
+            return if (v.isEmpty() || v == "auto") "" else v
         }
     }
 }

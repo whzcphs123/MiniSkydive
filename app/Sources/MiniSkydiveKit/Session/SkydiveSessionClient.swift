@@ -141,6 +141,17 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
             let llm = obj["llm"] as? [String: Any] ?? [:]
             let asr = obj["asr"] as? [String: Any] ?? [:]
             let cap = obj["capture"] as? [String: Any] ?? [:]
+            let localModelsRaw = (asr["local_models"] as? [[String: Any]]) ?? []
+            let localModels = localModelsRaw.compactMap { item -> LocalASRModelInfo? in
+                guard let id = item["id"] as? String else { return nil }
+                return LocalASRModelInfo(
+                    id: id,
+                    label: (item["label"] as? String) ?? id,
+                    backend: (item["backend"] as? String) ?? "sherpa",
+                    languages: (item["languages"] as? String) ?? "",
+                    installed: (item["installed"] as? Bool) ?? false
+                )
+            }
             return BackendRuntimeConfig(
                 llmDialect: (llm["dialect"] as? String) ?? "deepseek",
                 llmBaseURL: (llm["base_url"] as? String) ?? (obj["url"] as? String) ?? "",
@@ -150,6 +161,10 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
                 asrMode: (asr["mode"] as? String) ?? "local",
                 asrEndpoint: (asr["endpoint"] as? String) ?? "https://api.siliconflow.cn/v1/audio/transcriptions",
                 asrModel: (asr["model"] as? String) ?? "FunAudioLLM/SenseVoiceSmall",
+                asrLocalModel: (asr["local_model"] as? String) ?? "sensevoice-int8",
+                asrLocalModelDir: (asr["local_model_dir"] as? String) ?? "",
+                asrLanguage: (asr["language"] as? String) ?? "",
+                asrLocalModels: localModels,
                 asrHasToken: (asr["has_api_key"] as? Bool) ?? (obj["asr_has_token"] as? Bool) ?? false,
                 captureMaxEdge: (cap["max_edge"] as? Int) ?? 1280,
                 captureJpegQuality: (cap["jpeg_quality"] as? Int) ?? 58
@@ -170,6 +185,9 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
         asrMode: String,
         asrEndpoint: String,
         asrModel: String,
+        asrLocalModel: String = "sensevoice-int8",
+        asrLocalModelDir: String = "",
+        asrLanguage: String = "",
         asrToken: String?,
         clearASRToken: Bool
     ) async -> Result<BackendRuntimeConfig, Error> {
@@ -190,6 +208,9 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
             "mode": asrMode,
             "endpoint": asrEndpoint.trimmingCharacters(in: .whitespacesAndNewlines),
             "model": asrModel.trimmingCharacters(in: .whitespacesAndNewlines),
+            "local_model": asrLocalModel.trimmingCharacters(in: .whitespacesAndNewlines),
+            "local_model_dir": asrLocalModelDir.trimmingCharacters(in: .whitespacesAndNewlines),
+            "language": asrLanguage.trimmingCharacters(in: .whitespacesAndNewlines),
         ]
         if clearASRToken {
             asrPayload["token"] = ""
@@ -221,6 +242,9 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
                 asrMode: asrMode,
                 asrEndpoint: asrEndpoint,
                 asrModel: asrModel,
+                asrLocalModel: asrLocalModel,
+                asrLocalModelDir: asrLocalModelDir,
+                asrLanguage: asrLanguage,
                 asrHasToken: !clearASRToken && !(asrToken ?? "").isEmpty
             ))
         } catch {

@@ -188,6 +188,23 @@ class MiniSkydiveAccessibilityService : AccessibilityService() {
                 }
                 dispatchSinglePath(path, durationMs = vec.durationMs)
             }
+            "swipe_dir" -> {
+                val w = physW.coerceAtLeast(100).toFloat()
+                val h = physH.coerceAtLeast(100).toFloat()
+                val (sx, sy, ex, ey) = when (cmd.text.lowercase()) {
+                    "up" -> floatArrayOf(w * 0.50f, h * 0.76f, w * 0.50f, h * 0.24f)
+                    "down" -> floatArrayOf(w * 0.50f, h * 0.24f, w * 0.50f, h * 0.76f)
+                    "left" -> floatArrayOf(w * 0.80f, h * 0.50f, w * 0.20f, h * 0.50f)
+                    "right" -> floatArrayOf(w * 0.20f, h * 0.50f, w * 0.80f, h * 0.50f)
+                    else -> return false
+                }
+                onTouchFeedback?.invoke(sx, sy)
+                val path = Path().apply {
+                    moveTo(sx, sy)
+                    lineTo(ex, ey)
+                }
+                dispatchSinglePath(path, durationMs = 260L)
+            }
             "stroke", "circle", "ellipse" -> {
                 if (cmd.points.size < 2) return false
                 val path = Path()

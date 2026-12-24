@@ -14,6 +14,7 @@ import ai.miniskydive.app.brain.OpenAICompatibleClient
 import ai.miniskydive.app.brain.ReflectionDecision
 import ai.miniskydive.app.brain.ScreenSnapshot
 import ai.miniskydive.app.brain.SkydiveMobileBrain
+import ai.miniskydive.app.brain.VoicePreset
 import ai.miniskydive.app.service.VoiceInputController
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -494,5 +495,79 @@ class SkydiveMobileBrainTest {
         // After shutdown, no new utterance can launch tasks
         brain.shutdown()
         assertEquals(null, brain.onUserUtterance("打开淘宝"))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun testVoicePresetSerializationMatchingAndInstantExecution() = runTest {
+        val presets = listOf(
+            VoicePreset(trigger = "1", action = "swipe_up"),
+            VoicePreset(trigger = "2", action = "swipe_down"),
+            VoicePreset(trigger = "返回", action = "back"),
+            VoicePreset(trigger = "微信", action = "open_app \"微信\""),
+        )
+        val encoded = AppPreferences.encodePresets(presets)
+        val decoded = AppPreferences.decodePresets(encoded)
+        assertEquals(presets, decoded)
+
+        // Exact matching, punctuation stripping, and Chinese single-digit normalization ("一。" -> "1")
+        assertEquals("swipe_up", ActionParser.matchVoicePreset("1", decoded)?.action)
+        assertEquals("swipe_up", ActionParser.matchVoicePreset("一。", decoded)?.action)
+        assertEquals("swipe_down", ActionParser.matchVoicePreset(" 2！ ", decoded)?.action)
+        assertEquals("back", ActionParser.matchVoicePreset("返回", decoded)?.action)
+        // Must NOT falsely trigger inside a longer sentence
+        assertEquals(null, ActionParser.matchVoicePreset("打开第一个视频", decoded))
+
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val executed = mutableListOf<String>()
+        val spoken = mutableListOf<String>()
+        var llmCalls = 0
+
+        val fakeBridge = object : ExecutorBridge {
+            override suspend fun captureScreen(): ScreenSnapshot? = null
+            override suspend fun executeAction(cmd: ActionCommand, snapshot: ScreenSnapshot?): Boolean {
+                executed.add(cmd.raw)
+                return true
+            }
+            override fun onOverlayCommand(cmd: ActionCommand, snapshot: ScreenSnapshot?) {}
+            override fun onAssistantSay(text: String) { spoken.add(text) }
+            override fun onStateChanged(state: BrainState, detail: String) {}
+        }
+        val fakeTransport = object : LlmTransport {
+            override fun streamFastAction(settings: AgentSettings, messages: JSONArray, onTokenChunk: (String) -> Unit): String {
+                llmCalls++
+                return ""
+            }
+            override fun reflectLowThinking(settings: AgentSettings, messages: JSONArray): ReflectionDecision =
+                ReflectionDecision(true, false, "")
+            override fun transcribeWav(settings: AgentSettings, pcm16le: ByteArray, sampleRate: Int): String = ""
+            override fun cancelActiveCall() {}
+        }
+
+        val brain = SkydiveMobileBrain(
+            bridge = fakeBridge,
+            settingsProvider = { AgentSettings(voicePresets = decoded) },
+            transport = fakeTransport,
+            scope = scope,
+            ioDispatcher = dispatcher,
+        )
+
+        // Saying "1" or "一。" triggers swipe_dir up immediately with ZERO LLM calls
+        brain.onUserUtterance("1")
+        advanceUntilIdle()
+        brain.onUserUtterance("一。")
+        advanceUntilIdle()
+        brain.onUserUtterance("微信")
+        advanceUntilIdle()
+
+        assertEquals(listOf("swipe_dir up", "swipe_dir up", "open_app \"微信\""), executed)
+        assertEquals(0, llmCalls)
+        assertTrue(spoken.first().contains("向上滑"))
+
+        // Partial utterances must NOT trigger presets prematurely
+        val partialJob = brain.onUserUtterance("1", isPartial = true)
+        assertEquals(null, partialJob)
+        assertEquals(3, executed.size)
     }
 }

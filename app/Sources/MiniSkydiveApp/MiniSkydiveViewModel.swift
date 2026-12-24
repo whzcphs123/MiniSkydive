@@ -78,6 +78,16 @@ final class MiniSkydiveViewModel: ObservableObject {
     @Published var asrMode: String = "local" // "local" | "http"
     @Published var asrEndpoint: String = "https://api.siliconflow.cn/v1/audio/transcriptions"
     @Published var asrModel: String = "FunAudioLLM/SenseVoiceSmall"
+    @Published var asrLocalModel: String = "sensevoice-int8"
+    @Published var asrLocalModelDir: String = ""
+    @Published var asrLanguage: String = ""
+    @Published var availableLocalASRModels: [LocalASRModelInfo] = [
+        LocalASRModelInfo(id: "sensevoice-int8", label: "SenseVoice-Small int8", backend: "sensevoice", languages: "zh/en/ja/ko/yue", installed: false),
+        LocalASRModelInfo(id: "paraformer-zh", label: "Paraformer-zh int8", backend: "paraformer", languages: "zh/en", installed: false),
+        LocalASRModelInfo(id: "whisper-tiny", label: "Whisper Tiny int8", backend: "whisper", languages: "multilingual", installed: false),
+        LocalASRModelInfo(id: "whisper-base", label: "Whisper Base int8", backend: "whisper", languages: "multilingual", installed: false),
+        LocalASRModelInfo(id: "whisper-small", label: "Whisper Small int8", backend: "whisper", languages: "multilingual", installed: false),
+    ]
     @Published var asrTokenInput: String = ""
     @Published var hasSavedASRToken: Bool = false
 
@@ -119,6 +129,9 @@ final class MiniSkydiveViewModel: ObservableObject {
         self.asrMode = defaults.string(forKey: "ms.saved.asrMode") ?? "local"
         self.asrEndpoint = defaults.string(forKey: "ms.saved.asrEndpoint") ?? "https://api.siliconflow.cn/v1/audio/transcriptions"
         self.asrModel = defaults.string(forKey: "ms.saved.asrModel") ?? "FunAudioLLM/SenseVoiceSmall"
+        self.asrLocalModel = defaults.string(forKey: "ms.saved.asrLocalModel") ?? "sensevoice-int8"
+        self.asrLocalModelDir = defaults.string(forKey: "ms.saved.asrLocalModelDir") ?? ""
+        self.asrLanguage = defaults.string(forKey: "ms.saved.asrLanguage") ?? ""
         self.hasSavedLLMToken = KeychainStore.load(account: llmKeyAccount) != nil
         self.hasSavedASRToken = KeychainStore.load(account: asrKeyAccount) != nil
 
@@ -228,6 +241,15 @@ final class MiniSkydiveViewModel: ObservableObject {
         if let savedASRModel = defaults.string(forKey: "ms.saved.asrModel"), !savedASRModel.isEmpty {
             env["SKYDIVE_ASR_MODEL"] = savedASRModel
         }
+        if let savedLocalASRModel = defaults.string(forKey: "ms.saved.asrLocalModel"), !savedLocalASRModel.isEmpty {
+            env["SKYDIVE_LOCAL_ASR_MODEL"] = savedLocalASRModel
+        }
+        if let savedLocalASRDir = defaults.string(forKey: "ms.saved.asrLocalModelDir"), !savedLocalASRDir.isEmpty {
+            env["SKYDIVE_LOCAL_ASR_DIR"] = savedLocalASRDir
+        }
+        if let savedASRLang = defaults.string(forKey: "ms.saved.asrLanguage"), !savedASRLang.isEmpty {
+            env["SKYDIVE_ASR_LANGUAGE"] = savedASRLang
+        }
         if let llmTok = KeychainStore.load(account: llmKeyAccount) {
             let cleanTok = Self.sanitizeASCIIIdentifier(llmTok)
             if !cleanTok.isEmpty {
@@ -276,6 +298,12 @@ final class MiniSkydiveViewModel: ObservableObject {
         asrMode = cfg.asrMode
         asrEndpoint = cfg.asrEndpoint
         asrModel = cfg.asrModel
+        asrLocalModel = cfg.asrLocalModel
+        asrLocalModelDir = cfg.asrLocalModelDir
+        asrLanguage = cfg.asrLanguage
+        if !cfg.asrLocalModels.isEmpty {
+            availableLocalASRModels = cfg.asrLocalModels
+        }
         hasSavedASRToken = cfg.asrHasToken || (KeychainStore.load(account: asrKeyAccount) != nil)
         session.screenCapture.updateCaptureQuality(maxEdge: cfg.captureMaxEdge, jpegQuality: cfg.captureJpegQuality)
     }
@@ -382,6 +410,9 @@ final class MiniSkydiveViewModel: ObservableObject {
                 asrMode: asrMode,
                 asrEndpoint: asrEndpoint,
                 asrModel: asrModel,
+                asrLocalModel: asrLocalModel,
+                asrLocalModelDir: asrLocalModelDir,
+                asrLanguage: asrLanguage,
                 asrToken: effectiveASRTok,
                 clearASRToken: clearASRToken
             )
@@ -395,6 +426,12 @@ final class MiniSkydiveViewModel: ObservableObject {
                 self.asrMode = updated.asrMode
                 self.asrEndpoint = updated.asrEndpoint
                 self.asrModel = updated.asrModel
+                self.asrLocalModel = updated.asrLocalModel
+                self.asrLocalModelDir = updated.asrLocalModelDir
+                self.asrLanguage = updated.asrLanguage
+                if !updated.asrLocalModels.isEmpty {
+                    self.availableLocalASRModels = updated.asrLocalModels
+                }
                 self.hasSavedLLMToken = updated.llmHasToken
                 self.hasSavedASRToken = updated.asrHasToken
                 self.defaults.set(updated.llmDialect, forKey: "ms.saved.llmDialect")
@@ -403,6 +440,9 @@ final class MiniSkydiveViewModel: ObservableObject {
                 self.defaults.set(updated.asrMode, forKey: "ms.saved.asrMode")
                 self.defaults.set(updated.asrEndpoint, forKey: "ms.saved.asrEndpoint")
                 self.defaults.set(updated.asrModel, forKey: "ms.saved.asrModel")
+                self.defaults.set(updated.asrLocalModel, forKey: "ms.saved.asrLocalModel")
+                self.defaults.set(updated.asrLocalModelDir, forKey: "ms.saved.asrLocalModelDir")
+                self.defaults.set(updated.asrLanguage, forKey: "ms.saved.asrLanguage")
                 self.configBanner = "Saved & applied"
             case .failure(let err):
                 self.configBanner = "Save failed: \(err.localizedDescription)"
