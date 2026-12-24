@@ -36,6 +36,8 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
@@ -54,11 +56,16 @@ class FloatingCompanionService : Service(), ExecutorBridge {
     private var rootContainer: LinearLayout? = null
     private var rootParams: WindowManager.LayoutParams? = null
     private var bubbleCard: TextView? = null
+    private var capsuleView: LinearLayout? = null
+    private var miniOrb: FrameLayout? = null
+    private var miniOrbDot: View? = null
     private var statusBadge: TextView? = null
     private var stopButton: TextView? = null
     private var inputDrawer: LinearLayout? = null
     private var promptInput: EditText? = null
     private var hideBubbleRunnable: Runnable? = null
+    private var isMinimized: Boolean = false
+    private var lastStateBorderHex: String = "#10B981"
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -334,6 +341,9 @@ class FloatingCompanionService : Service(), ExecutorBridge {
         capsule.addView(stopBtn, stopLp)
         stopButton = stopBtn
 
+        val minBtn = pillIconButton("–") {
+            setMinimized(true)
+        }
         val kbdBtn = pillIconButton("⌨") {
             toggleInputDrawer()
         }
@@ -355,7 +365,33 @@ class FloatingCompanionService : Service(), ExecutorBridge {
         }
         capsule.addView(kbdBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(6) })
         capsule.addView(setBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(5) })
+        capsule.addView(minBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(5) })
         capsule.addView(closeBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(5) })
+
+        val orbSize = dp(44)
+        val orb = FrameLayout(this).apply {
+            visibility = View.GONE
+            background = roundedBg("#EE0F172A", lastStateBorderHex, radiusDp = 22f, strokeDp = 1.8f)
+            elevation = dp(4).toFloat()
+        }
+        val logo = ImageView(this).apply {
+            setImageResource(R.drawable.brand_mark)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        orb.addView(
+            logo,
+            FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER)
+        )
+        val dot = View(this).apply {
+            background = roundedBg(lastStateBorderHex, "#0F172A", radiusDp = 5f, strokeDp = 1.2f)
+        }
+        orb.addView(
+            dot,
+            FrameLayout.LayoutParams(dp(10), dp(10), Gravity.BOTTOM or Gravity.END).apply {
+                rightMargin = dp(3)
+                bottomMargin = dp(3)
+            }
+        )
 
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -370,8 +406,15 @@ class FloatingCompanionService : Service(), ExecutorBridge {
         }
 
         enableCapsuleDrag(capsule, container, lp)
+        enableMiniOrbDrag(orb, container, lp) {
+            setMinimized(false)
+        }
         container.addView(capsule)
+        container.addView(orb, LinearLayout.LayoutParams(orbSize, orbSize))
         windowManager.addView(container, lp)
+        capsuleView = capsule
+        miniOrb = orb
+        miniOrbDot = dot
         rootContainer = container
         rootParams = lp
     }
@@ -483,6 +526,79 @@ class FloatingCompanionService : Service(), ExecutorBridge {
         }
     }
 
+    private fun setMinimized(minimized: Boolean) {
+        if (isMinimized == minimized) return
+        isMinimized = minimized
+        if (minimized) {
+            closeInputDrawer()
+            hideBubbleRunnable?.let { mainHandler.removeCallbacks(it) }
+            bubbleCard?.visibility = View.GONE
+            capsuleView?.visibility = View.GONE
+            miniOrb?.visibility = View.VISIBLE
+        } else {
+            miniOrb?.visibility = View.GONE
+            capsuleView?.visibility = View.VISIBLE
+        }
+        val container = rootContainer
+        val lp = rootParams
+        if (container != null && lp != null) {
+            lp.y = lp.y.coerceAtLeast(dp(12))
+            try {
+                windowManager.updateViewLayout(container, lp)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun enableMiniOrbDrag(
+        orb: View,
+        container: View,
+        lp: WindowManager.LayoutParams,
+        onTap: () -> Unit,
+    ) {
+        var startX = 0
+        var startY = 0
+        var touchX = 0f
+        var touchY = 0f
+        var dragging = false
+
+        orb.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = lp.x
+                    startY = lp.y
+                    touchX = ev.rawX
+                    touchY = ev.rawY
+                    dragging = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (ev.rawX - touchX).toInt()
+                    val dy = (touchY - ev.rawY).toInt()
+                    if (!dragging && (abs(dx) > dp(6) || abs(dy) > dp(6))) {
+                        dragging = true
+                    }
+                    if (dragging) {
+                        lp.x = startX + dx
+                        lp.y = (startY + dy).coerceAtLeast(dp(12))
+                        try {
+                            windowManager.updateViewLayout(container, lp)
+                        } catch (_: Exception) {
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!dragging) {
+                        onTap()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
     private fun pillIconButton(label: String, onClick: () -> Unit): TextView =
         TextView(this).apply {
             text = label
@@ -511,6 +627,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
     }
 
     private fun showFloatingBubble(message: String, autoHideMs: Long = 8000L) {
+        if (isMinimized) return
         val card = bubbleCard ?: return
         hideBubbleRunnable?.let { mainHandler.removeCallbacks(it) }
         card.text = message
@@ -554,9 +671,12 @@ class FloatingCompanionService : Service(), ExecutorBridge {
                 BrainState.PAUSED -> Triple("● 已暂停", "#F59E0B", "#F59E0B")
                 BrainState.IDLE -> Triple("● 就绪", "#94A3B8", "#64748B")
             }
+            lastStateBorderHex = border
             badge.text = title
             badge.setTextColor(Color.parseColor(fg))
             badge.background = roundedBg("#240F172A", border, radiusDp = 18f, strokeDp = 1f)
+            miniOrb?.background = roundedBg("#EE0F172A", border, radiusDp = 22f, strokeDp = 1.8f)
+            miniOrbDot?.background = roundedBg(border, "#0F172A", radiusDp = 5f, strokeDp = 1.2f)
             stopButton?.visibility = if (state == BrainState.WORKING || state == BrainState.PLANNING) {
                 View.VISIBLE
             } else {
